@@ -52,3 +52,15 @@ def test_rejects_invalid_urls(url):
 )
 def test_sanitize_filename(title, expected):
     assert sanitize_filename(title) == expected
+
+
+def test_fetch_title_falls_back_to_video_id_on_failure(monkeypatch):
+    import urllib.request
+
+    from learn import fetch_title
+
+    def boom(*args, **kwargs):
+        raise OSError("network down")
+
+    monkeypatch.setattr(urllib.request, "urlopen", boom)
+    assert fetch_title("dQw4w9WgXcQ") == "dQw4w9WgXcQ"
