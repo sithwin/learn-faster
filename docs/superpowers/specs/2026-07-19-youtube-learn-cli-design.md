@@ -58,9 +58,10 @@ context window — handles hour-long transcripts).
    commands, code blocks, tool/version names; write the intro and
    prerequisites sections; omit filler and sponsor segments; output pure
    markdown.
-4. **Save** to `guides/<sanitized-video-title>.md` (title fetched from the
-   transcript API metadata; fall back to the video ID if unavailable).
-   Print the saved path.
+4. **Save** to `guides/<sanitized-video-title>.md`. The title comes from
+   YouTube's public oEmbed endpoint
+   (`https://www.youtube.com/oembed?url=...`, no API key required); fall back
+   to the video ID if that request fails. Print the saved path.
 
 ## Error Handling
 
