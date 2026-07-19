@@ -64,3 +64,11 @@ def test_fetch_title_falls_back_to_video_id_on_failure(monkeypatch):
 
     monkeypatch.setattr(urllib.request, "urlopen", boom)
     assert fetch_title("dQw4w9WgXcQ") == "dQw4w9WgXcQ"
+
+
+def test_build_prompt_tolerates_braces():
+    from learn import build_prompt
+
+    result = build_prompt("My {title}", 'code: dict = {"key": value}')
+    assert 'dict = {"key": value}' in result
+    assert "My {title}" in result

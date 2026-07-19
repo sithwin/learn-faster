@@ -116,13 +116,18 @@ Transcript:
 """
 
 
+def build_prompt(title: str, transcript: str) -> str:
+    """Fill the guide prompt without str.format, which chokes on braces in transcripts."""
+    return GUIDE_PROMPT.replace("{title}", title).replace("{transcript}", transcript)
+
+
 def generate_guide(transcript: str, title: str, api_key: str) -> str:
     """Turn a transcript into a markdown guide using Gemini."""
     client = genai.Client(api_key=api_key)
     try:
         response = client.models.generate_content(
             model="gemini-2.5-flash",
-            contents=GUIDE_PROMPT.format(title=title, transcript=transcript),
+            contents=build_prompt(title, transcript),
         )
     except genai_errors.APIError as exc:
         if exc.code == 429:
@@ -130,6 +135,8 @@ def generate_guide(transcript: str, title: str, api_key: str) -> str:
         if exc.code in (401, 403):
             raise LearnError("API key was rejected — check GEMINI_API_KEY.")
         raise LearnError(f"Gemini API error: {exc.message}")
+    except Exception as exc:
+        raise LearnError(f"Gemini request failed: {exc}")
     if not response.text:
         raise LearnError("Gemini returned an empty response — try again.")
     return response.text
@@ -158,17 +165,20 @@ def main() -> None:
         transcript = fetch_transcript(video_id)
         print("Generating guide with Gemini (this can take ~30 seconds)...")
         guide = generate_guide(transcript, title, api_key)
+        out_dir = Path("guides")
+        out_dir.mkdir(exist_ok=True)
+        out_path = out_dir / f"{sanitize_filename(title)}.md"
+        out_path.write_text(guide, encoding="utf-8")
     except (ValueError, LearnError) as exc:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
     except OSError as exc:
-        print(f"Network error: {exc}", file=sys.stderr)
+        if "Could not write" in str(exc) or "permission" in str(exc).lower() or "disk" in str(exc).lower():
+            print(f"Could not write guide: {exc}", file=sys.stderr)
+        else:
+            print(f"Network error: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    out_dir = Path("guides")
-    out_dir.mkdir(exist_ok=True)
-    out_path = out_dir / f"{sanitize_filename(title)}.md"
-    out_path.write_text(guide, encoding="utf-8")
     print(f"Guide saved to {out_path}")
 
 
