@@ -145,18 +145,42 @@ def generate_guide(transcript: str, title: str, api_key: str) -> str:
     return response.text
 
 
+def load_env(path: "Path | None" = None) -> None:
+    """Load KEY=VALUE lines from a .env file into os.environ.
+
+    Variables already set in the environment win, so a shell export still
+    overrides the file. Blank lines, comments, and malformed lines are
+    ignored. Defaults to the .env next to this script.
+    """
+    if path is None:
+        path = Path(__file__).resolve().parent / ".env"
+    if not path.exists():
+        return
+    for line in path.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
 def main() -> None:
+    load_env()
     if len(sys.argv) != 2:
         print("Usage: python learn.py <youtube-url>", file=sys.stderr)
         sys.exit(1)
 
     api_key = os.environ.get("GEMINI_API_KEY")
-    if not api_key:
+    if not api_key or api_key == "your-key-here":
         print(
             "GEMINI_API_KEY is not set.\n"
-            "Get a free key at https://aistudio.google.com/apikey then run:\n"
-            '  PowerShell:  $env:GEMINI_API_KEY = "your-key"\n'
-            "  bash/zsh:    export GEMINI_API_KEY=your-key",
+            "Get a free key at https://aistudio.google.com/apikey then either:\n"
+            "  - put it in the .env file next to learn.py:  GEMINI_API_KEY=your-key\n"
+            '  - or set it in your shell:  $env:GEMINI_API_KEY = "your-key"  (PowerShell)\n'
+            "                              export GEMINI_API_KEY=your-key   (bash/zsh)",
             file=sys.stderr,
         )
         sys.exit(1)

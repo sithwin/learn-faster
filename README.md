@@ -14,7 +14,15 @@ follow without watching the video.
 2. Get a **free** Gemini API key at <https://aistudio.google.com/apikey>
    (Google account required, no credit card).
 
-3. Set the key in your shell:
+3. Put the key in the `.env` file next to `learn.py` (easiest — set it once):
+
+   ```
+   GEMINI_API_KEY=your-key
+   ```
+
+   The `.env` file is git-ignored, so your key never gets committed.
+
+   Alternatively, set it in your shell (a shell variable overrides `.env`):
 
    ```powershell
    # PowerShell (current session)
@@ -43,5 +51,6 @@ The guide is saved to `guides/<video title>.md`.
   disabled; try another video.
 - **"Free tier limit reached"** — the Gemini free tier allows a limited
   number of requests per minute/day; wait and retry.
-- **"API key was rejected"** — re-check `GEMINI_API_KEY` is set in the
-  *current* shell: `echo $env:GEMINI_API_KEY` (PowerShell).
+- **"API key was rejected"** — re-check the key in `.env` (or, if set in the
+  shell, check it: `echo $env:GEMINI_API_KEY` in PowerShell — the shell value
+  overrides `.env`).

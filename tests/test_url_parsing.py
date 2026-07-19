@@ -66,6 +66,42 @@ def test_fetch_title_falls_back_to_video_id_on_failure(monkeypatch):
     assert fetch_title("dQw4w9WgXcQ") == "dQw4w9WgXcQ"
 
 
+def test_load_env_reads_key_and_ignores_comments(tmp_path, monkeypatch):
+    from learn import load_env
+
+    env_file = tmp_path / ".env"
+    env_file.write_text(
+        "# my secrets\n"
+        "\n"
+        'GEMINI_API_KEY = "abc123"\n'
+        "malformed line without equals\n",
+        encoding="utf-8",
+    )
+    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    load_env(env_file)
+    import os
+
+    assert os.environ["GEMINI_API_KEY"] == "abc123"
+
+
+def test_load_env_never_overrides_existing_env(tmp_path, monkeypatch):
+    from learn import load_env
+
+    env_file = tmp_path / ".env"
+    env_file.write_text("GEMINI_API_KEY=from-file\n", encoding="utf-8")
+    monkeypatch.setenv("GEMINI_API_KEY", "from-shell")
+    load_env(env_file)
+    import os
+
+    assert os.environ["GEMINI_API_KEY"] == "from-shell"
+
+
+def test_load_env_missing_file_is_noop(tmp_path):
+    from learn import load_env
+
+    load_env(tmp_path / "does-not-exist.env")
+
+
 def test_build_prompt_tolerates_braces():
     from learn import build_prompt
 
