@@ -6,6 +6,13 @@ import urllib.parse
 import urllib.request
 from urllib.parse import parse_qs, urlparse
 
+from youtube_transcript_api import (
+    NoTranscriptFound,
+    TranscriptsDisabled,
+    VideoUnavailable,
+    YouTubeTranscriptApi,
+)
+
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
 
 
@@ -52,3 +59,25 @@ def fetch_title(video_id: str) -> str:
             return json.load(resp)["title"]
     except Exception:
         return video_id
+
+
+class LearnError(Exception):
+    """An expected failure whose message is shown to the user without a traceback."""
+
+
+def fetch_transcript(video_id: str) -> str:
+    """Return the video's transcript as plain text.
+
+    Prefers English (the library picks manual captions over auto-generated
+    ones); falls back to the first transcript in any language, since Gemini
+    can translate.
+    """
+    api = YouTubeTranscriptApi()
+    try:
+        try:
+            fetched = api.fetch(video_id, languages=["en"])
+        except NoTranscriptFound:
+            fetched = next(iter(api.list(video_id))).fetch()
+    except (TranscriptsDisabled, NoTranscriptFound, VideoUnavailable, StopIteration):
+        raise LearnError("This video has no transcript available.")
+    return " ".join(snippet.text for snippet in fetched)
