@@ -1,6 +1,9 @@
 """learn.py — turn a YouTube coding tutorial into a step-by-step guide."""
 
+import json
 import re
+import urllib.parse
+import urllib.request
 from urllib.parse import parse_qs, urlparse
 
 _VIDEO_ID_RE = re.compile(r"^[A-Za-z0-9_-]{11}$")
@@ -25,3 +28,27 @@ def extract_video_id(url: str) -> str:
     if candidate and _VIDEO_ID_RE.match(candidate):
         return candidate
     raise ValueError("Could not find a YouTube video ID in that URL.")
+
+
+def sanitize_filename(title: str) -> str:
+    """Make a title safe to use as a Windows/Unix filename."""
+    cleaned = re.sub(r'[<>:"/\\|?*]', "", title)
+    cleaned = re.sub(r"\s+", " ", cleaned).strip().rstrip(".")
+    return cleaned[:120] or "untitled"
+
+
+def fetch_title(video_id: str) -> str:
+    """Fetch the video title via YouTube's public oEmbed endpoint.
+
+    No API key required. Falls back to the video ID on any failure so a
+    broken title lookup never blocks guide generation.
+    """
+    watch_url = urllib.parse.quote(
+        f"https://www.youtube.com/watch?v={video_id}", safe=""
+    )
+    oembed_url = f"https://www.youtube.com/oembed?format=json&url={watch_url}"
+    try:
+        with urllib.request.urlopen(oembed_url, timeout=10) as resp:
+            return json.load(resp)["title"]
+    except Exception:
+        return video_id

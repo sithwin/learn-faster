@@ -1,6 +1,6 @@
 import pytest
 
-from learn import extract_video_id
+from learn import extract_video_id, sanitize_filename
 
 VALID_ID = "dQw4w9WgXcQ"
 
@@ -36,3 +36,19 @@ def test_extracts_id_from_supported_urls(url):
 def test_rejects_invalid_urls(url):
     with pytest.raises(ValueError):
         extract_video_id(url)
+
+
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        ("Build a REST API in Python", "Build a REST API in Python"),
+        ('FastAPI: from "zero" to <hero>?', "FastAPI from zero to hero"),
+        ("a/b\\c|d*e", "abcde"),
+        ("  spaced   out  ", "spaced out"),
+        ("ends with dots...", "ends with dots"),
+        ("///???***", "untitled"),
+        ("x" * 200, "x" * 120),
+    ],
+)
+def test_sanitize_filename(title, expected):
+    assert sanitize_filename(title) == expected
