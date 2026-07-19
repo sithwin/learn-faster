@@ -129,7 +129,7 @@ def generate_guide(transcript: str, title: str, api_key: str) -> str:
     client = genai.Client(api_key=api_key)
     try:
         response = client.models.generate_content(
-            model="gemini-2.5-flash",
+            model="gemini-flash-latest",
             contents=build_prompt(title, transcript),
         )
     except genai_errors.APIError as exc:
