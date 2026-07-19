@@ -1,11 +1,16 @@
 """learn.py — turn a YouTube coding tutorial into a step-by-step guide."""
 
 import json
+import os
 import re
+import sys
 import urllib.parse
 import urllib.request
+from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
+from google import genai
+from google.genai import errors as genai_errors
 from youtube_transcript_api import (
     NoTranscriptFound,
     TranscriptsDisabled,
@@ -81,3 +86,91 @@ def fetch_transcript(video_id: str) -> str:
     except (TranscriptsDisabled, NoTranscriptFound, VideoUnavailable, StopIteration):
         raise LearnError("This video has no transcript available.")
     return " ".join(snippet.text for snippet in fetched)
+
+
+GUIDE_PROMPT = """\
+You are given the transcript of a YouTube coding/tech tutorial titled
+"{title}". Write a step-by-step guide in markdown so a developer can follow
+the tutorial without watching the video.
+
+Structure, exactly in this order:
+1. `# {title}` as the top heading.
+2. `## What you'll build` — 2-4 sentences.
+3. `## Prerequisites` — bullet list of tools, versions, accounts, and prior
+   knowledge the video assumes.
+4. `## Steps` — numbered steps (`### Step 1: ...`). Each step states the
+   action, then any exact commands or code from the tutorial in fenced code
+   blocks with the right language tag. Reconstruct code the speaker describes
+   verbally as faithfully as you can.
+5. `## Tips` — only if the video contains warnings or gotchas; otherwise omit.
+
+Rules:
+- Do NOT include timestamps or references to the video ("as shown at 12:34",
+  "the presenter says") — write it as a standalone guide.
+- Skip intros, sponsor segments, subscribe reminders, and filler.
+- Keep tool names and versions exactly as stated in the transcript.
+- Output pure markdown only, no preamble.
+
+Transcript:
+{transcript}
+"""
+
+
+def generate_guide(transcript: str, title: str, api_key: str) -> str:
+    """Turn a transcript into a markdown guide using Gemini."""
+    client = genai.Client(api_key=api_key)
+    try:
+        response = client.models.generate_content(
+            model="gemini-2.5-flash",
+            contents=GUIDE_PROMPT.format(title=title, transcript=transcript),
+        )
+    except genai_errors.APIError as exc:
+        if exc.code == 429:
+            raise LearnError("Free tier limit reached — try again in a minute.")
+        if exc.code in (401, 403):
+            raise LearnError("API key was rejected — check GEMINI_API_KEY.")
+        raise LearnError(f"Gemini API error: {exc.message}")
+    if not response.text:
+        raise LearnError("Gemini returned an empty response — try again.")
+    return response.text
+
+
+def main() -> None:
+    if len(sys.argv) != 2:
+        print("Usage: python learn.py <youtube-url>", file=sys.stderr)
+        sys.exit(1)
+
+    api_key = os.environ.get("GEMINI_API_KEY")
+    if not api_key:
+        print(
+            "GEMINI_API_KEY is not set.\n"
+            "Get a free key at https://aistudio.google.com/apikey then run:\n"
+            '  PowerShell:  $env:GEMINI_API_KEY = "your-key"\n'
+            "  bash/zsh:    export GEMINI_API_KEY=your-key",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    try:
+        video_id = extract_video_id(sys.argv[1])
+        title = fetch_title(video_id)
+        print(f"Fetching transcript for: {title}")
+        transcript = fetch_transcript(video_id)
+        print("Generating guide with Gemini (this can take ~30 seconds)...")
+        guide = generate_guide(transcript, title, api_key)
+    except (ValueError, LearnError) as exc:
+        print(str(exc), file=sys.stderr)
+        sys.exit(1)
+    except OSError as exc:
+        print(f"Network error: {exc}", file=sys.stderr)
+        sys.exit(1)
+
+    out_dir = Path("guides")
+    out_dir.mkdir(exist_ok=True)
+    out_path = out_dir / f"{sanitize_filename(title)}.md"
+    out_path.write_text(guide, encoding="utf-8")
+    print(f"Guide saved to {out_path}")
+
+
+if __name__ == "__main__":
+    main()
