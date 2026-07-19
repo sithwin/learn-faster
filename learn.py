@@ -12,6 +12,7 @@ from urllib.parse import parse_qs, urlparse
 from google import genai
 from google.genai import errors as genai_errors
 from youtube_transcript_api import (
+    CouldNotRetrieveTranscript,
     NoTranscriptFound,
     TranscriptsDisabled,
     VideoUnavailable,
@@ -85,6 +86,8 @@ def fetch_transcript(video_id: str) -> str:
             fetched = next(iter(api.list(video_id))).fetch()
     except (TranscriptsDisabled, NoTranscriptFound, VideoUnavailable, StopIteration):
         raise LearnError("This video has no transcript available.")
+    except CouldNotRetrieveTranscript as exc:
+        raise LearnError(f"Could not retrieve the transcript: {exc}")
     return " ".join(snippet.text for snippet in fetched)
 
 
@@ -173,10 +176,7 @@ def main() -> None:
         print(str(exc), file=sys.stderr)
         sys.exit(1)
     except OSError as exc:
-        if "Could not write" in str(exc) or "permission" in str(exc).lower() or "disk" in str(exc).lower():
-            print(f"Could not write guide: {exc}", file=sys.stderr)
-        else:
-            print(f"Network error: {exc}", file=sys.stderr)
+        print(f"Could not write guide: {exc}", file=sys.stderr)
         sys.exit(1)
 
     print(f"Guide saved to {out_path}")
