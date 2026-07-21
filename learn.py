@@ -470,24 +470,32 @@ def build_prompt(title: str, transcript: str) -> str:
 
 
 def generate_guide(transcript: str, title: str, api_key: str) -> str:
-    """Turn a transcript into a markdown guide using Gemini."""
+    """Turn a transcript into a guide using Gemini, falling back to local Ollama on failure."""
     client = genai.Client(api_key=api_key)
+    prompt = build_prompt(title, transcript)
+    gemini_reason = None
     try:
         response = client.models.generate_content(
             model="gemini-flash-latest",
-            contents=build_prompt(title, transcript),
+            contents=prompt,
         )
+        if response.text:
+            return response.text
+        gemini_reason = "Gemini returned an empty response"
     except genai_errors.APIError as exc:
         if exc.code == 429:
-            raise LearnError("Free tier limit reached — try again in a minute.")
-        if exc.code in (401, 403):
-            raise LearnError("API key was rejected — check GEMINI_API_KEY.")
-        raise LearnError(f"Gemini API error: {exc.message}")
+            gemini_reason = "Free tier limit reached"
+        elif exc.code in (401, 403):
+            gemini_reason = "API key was rejected"
+        else:
+            gemini_reason = f"Gemini API error: {exc.message}"
     except Exception as exc:
-        raise LearnError(f"Gemini request failed: {exc}")
-    if not response.text:
-        raise LearnError("Gemini returned an empty response — try again.")
-    return response.text
+        gemini_reason = f"Gemini request failed: {exc}"
+
+    try:
+        return generate_with_ollama(prompt)
+    except OllamaUnavailable as ollama_exc:
+        raise LearnError(f"{gemini_reason} and {ollama_exc}")
 
 
 def load_env(path: "Path | None" = None) -> None:
