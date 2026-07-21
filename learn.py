@@ -7,6 +7,7 @@ import sys
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import parse_qs, urlparse
 
 from google import genai
@@ -89,6 +90,32 @@ def fetch_transcript(video_id: str) -> str:
     except CouldNotRetrieveTranscript as exc:
         raise LearnError(f"Could not retrieve the transcript: {exc}")
     return " ".join(snippet.text for snippet in fetched)
+
+
+class TranscriptSegment(NamedTuple):
+    start: float
+    text: str
+
+
+def flatten_transcript(segments: "list[TranscriptSegment]") -> str:
+    """Join segment text into one plain string, discarding timestamps."""
+    return " ".join(seg.text for seg in segments)
+
+
+def slice_transcript(
+    segments: "list[TranscriptSegment]", start: float, end: "float | None" = None
+) -> str:
+    """Flatten only the segments whose start time falls in [start, end).
+
+    end=None means "to the end of the transcript". A boundary that falls
+    inside a segment's spoken duration is never split — matching is by
+    segment start time only, so that segment stays with whichever side
+    its start time belongs to.
+    """
+    selected = [
+        seg for seg in segments if seg.start >= start and (end is None or seg.start < end)
+    ]
+    return flatten_transcript(selected)
 
 
 GUIDE_PROMPT = """\
