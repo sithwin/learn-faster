@@ -343,6 +343,30 @@ def test_detect_chapters_falls_back_to_ollama_on_gemini_failure(monkeypatch):
     assert result == [Chapter(0.0, "Intro")]
 
 
+def test_detect_chapters_falls_back_to_ollama_on_empty_gemini_response(monkeypatch):
+    def _urlopen(request, timeout=None):
+        import json as _json
+
+        class _Resp:
+            def read(self_inner):
+                return _json.dumps(
+                    {"response": '[{"start_seconds": 0, "title": "Intro"}]'}
+                ).encode("utf-8")
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([""])
+    result = detect_chapters(client, "Title", _training_segments())
+    assert result == [Chapter(0.0, "Intro")]
+
+
 def test_detect_chapters_raises_combined_error_when_both_fail(monkeypatch):
     def _urlopen(request, timeout=None):
         raise urllib.error.URLError("Connection refused")

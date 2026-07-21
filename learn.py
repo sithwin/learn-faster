@@ -249,6 +249,10 @@ def generate_with_ollama(prompt: str, model: "str | None" = None) -> str:
         raise OllamaUnavailable(f"Ollama request failed: HTTP {exc.code}")
     except urllib.error.URLError:
         raise OllamaUnavailable("Ollama isn't running — start it with `ollama serve`.")
+    except json.JSONDecodeError:
+        raise OllamaUnavailable("Ollama returned an unexpected (non-JSON) response.")
+    if not isinstance(data, dict) or "response" not in data:
+        raise OllamaUnavailable("Ollama returned an unexpected response.")
     return data["response"]
 
 
@@ -339,9 +343,9 @@ def _build_chapter_section_prompt(
 def detect_chapters(client, title: str, segments: "list[TranscriptSegment]") -> "list[Chapter]":
     """Ask Gemini to split a long transcript into major chapters.
 
-    On any Gemini failure, tries local Ollama once before raising
-    ChapterDetectionFailed — a single attempt each, no retry, per the
-    fallback design.
+    On any Gemini failure (including an empty response), tries local Ollama
+    once before raising ChapterDetectionFailed — a single attempt each, no
+    retry, per the fallback design.
     """
     prompt = _build_chapter_detection_prompt(title, render_timestamped(segments))
     try:
@@ -349,7 +353,9 @@ def detect_chapters(client, title: str, segments: "list[TranscriptSegment]") -> 
             model="gemini-flash-latest",
             contents=prompt,
         )
-        text = response.text or ""
+        text = response.text
+        if not text:
+            raise ValueError("empty response")
     except Exception as exc:
         try:
             text = generate_with_ollama(prompt)

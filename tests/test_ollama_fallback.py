@@ -80,6 +80,25 @@ def test_generate_with_ollama_model_not_found_raises_unavailable(monkeypatch):
         generate_with_ollama("prompt")
 
 
+def test_generate_with_ollama_missing_response_key_raises_unavailable(monkeypatch):
+    class _MissingResponseKeyResponse:
+        def read(self):
+            return b'{"error": "model crashed"}'
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *exc):
+            return False
+
+    def _urlopen(request, timeout=None):
+        return _MissingResponseKeyResponse()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    with pytest.raises(OllamaUnavailable):
+        generate_with_ollama("prompt")
+
+
 def test_generate_with_ollama_other_http_error_raises_unavailable(monkeypatch):
     def _urlopen(request, timeout=None):
         raise urllib.error.HTTPError(
