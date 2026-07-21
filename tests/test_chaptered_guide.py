@@ -251,10 +251,16 @@ def test_generate_overview_retries_once_then_succeeds(monkeypatch):
 
 def test_generate_overview_placeholder_after_two_failures(monkeypatch):
     monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
     client = _FakeClient([RuntimeError("boom"), RuntimeError("boom again")])
     result = generate_overview(client, "My Video", "transcript")
     assert "# My Video" in result
     assert "Could not generate an overview" in result
+    assert "ollama serve" in result
 
 
 def test_generate_chapter_section_succeeds_first_try():
@@ -341,3 +347,27 @@ def test_detect_chapters_raises_combined_error_when_both_fail(monkeypatch):
         detect_chapters(client, "Title", _training_segments())
     assert "boom" in str(excinfo.value)
     assert "ollama serve" in str(excinfo.value)
+
+
+def test_generate_overview_falls_back_to_ollama_after_retries_exhausted(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+
+    def _urlopen(request, timeout=None):
+        import json as _json
+
+        class _Resp:
+            def read(self_inner):
+                return _json.dumps({"response": "# Local Overview"}).encode("utf-8")
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([RuntimeError("boom"), RuntimeError("boom again")])
+    result = generate_overview(client, "My Video", "transcript")
+    assert result == "# Local Overview"

@@ -368,11 +368,12 @@ OVERVIEW_RETRY_ATTEMPTS = 2
 def generate_overview(client, title: str, transcript: str) -> str:
     """Generate the guide's overview section. Never raises — degrades to a placeholder."""
     last_error = "unknown error"
+    prompt = _build_overview_prompt(title, transcript)
     for attempt in range(OVERVIEW_RETRY_ATTEMPTS):
         try:
             response = client.models.generate_content(
                 model="gemini-flash-latest",
-                contents=_build_overview_prompt(title, transcript),
+                contents=prompt,
             )
             if response.text:
                 return response.text
@@ -381,7 +382,14 @@ def generate_overview(client, title: str, transcript: str) -> str:
             last_error = str(exc)
         if attempt < OVERVIEW_RETRY_ATTEMPTS - 1:
             time.sleep(2)
-    return f"# {title}\n\n*Could not generate an overview for this video ({last_error}).*"
+
+    try:
+        return generate_with_ollama(prompt)
+    except OllamaUnavailable as ollama_exc:
+        return (
+            f"# {title}\n\n*Could not generate an overview for this video "
+            f"({last_error}) and {ollama_exc}*"
+        )
 
 
 CHAPTER_RETRY_ATTEMPTS = 3
