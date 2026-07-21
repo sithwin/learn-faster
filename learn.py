@@ -139,6 +139,77 @@ def is_long_transcript(segments: "list[TranscriptSegment]") -> bool:
     return len(flatten_transcript(segments).split()) >= CHAPTER_THRESHOLD_WORDS
 
 
+class Chapter(NamedTuple):
+    start: float
+    title: str
+
+
+def _strip_code_fence(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines)
+    return text.strip()
+
+
+def parse_chapters_json(text: str) -> "list[Chapter] | None":
+    """Parse Gemini's chapter-detection response into a validated Chapter list.
+
+    Returns None on any malformed, non-list, or empty-after-validation
+    response, signaling the caller to fall back to the flat single-call guide.
+    """
+    try:
+        data = json.loads(_strip_code_fence(text))
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+
+    chapters = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("title")
+        start = item.get("start_seconds")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        if not isinstance(start, (int, float)) or start < 0:
+            continue
+        chapters.append(Chapter(start=float(start), title=title.strip()))
+
+    if not chapters:
+        return None
+
+    chapters.sort(key=lambda c: c.start)
+    chapters[0] = Chapter(start=0.0, title=chapters[0].title)
+    return chapters
+
+
+def _slugify_heading(text: str) -> str:
+    slug = re.sub(r"[^\w\s-]", "", text.lower())
+    return re.sub(r"\s+", "-", slug.strip())
+
+
+def build_table_of_contents(chapters: "list[Chapter]") -> str:
+    """Build a markdown TOC linking to each chapter's heading anchor."""
+    lines = ["## Table of Contents"]
+    for i, chapter in enumerate(chapters, start=1):
+        heading = f"Chapter {i}: {chapter.title}"
+        anchor = _slugify_heading(heading)
+        lines.append(f"- [{heading}](#{anchor})")
+    return "\n".join(lines)
+
+
+def assemble_guide(overview: str, toc: str, sections: "list[str]") -> str:
+    """Join the overview, table of contents, and chapter sections into one guide."""
+    parts = [overview.rstrip(), toc.rstrip(), *(s.rstrip() for s in sections)]
+    return "\n\n---\n\n".join(parts) + "\n"
+
+
 GUIDE_PROMPT = """\
 You are given the transcript of a YouTube coding/tech tutorial titled
 "{title}". Write a step-by-step guide in markdown so a developer can follow

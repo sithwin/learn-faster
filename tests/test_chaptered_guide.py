@@ -91,3 +91,82 @@ def test_is_long_transcript_below_threshold():
 def test_is_long_transcript_at_or_above_threshold():
     long_ = [TranscriptSegment(0.0, "word " * CHAPTER_THRESHOLD_WORDS)]
     assert is_long_transcript(long_) is True
+
+
+from learn import Chapter, assemble_guide, build_table_of_contents, parse_chapters_json
+
+
+def test_parse_chapters_json_valid_array():
+    text = (
+        '[{"start_seconds": 0, "title": "Intro"}, '
+        '{"start_seconds": 120, "title": "Deep Dive"}]'
+    )
+    assert parse_chapters_json(text) == [
+        Chapter(0.0, "Intro"),
+        Chapter(120.0, "Deep Dive"),
+    ]
+
+
+def test_parse_chapters_json_strips_code_fence():
+    text = (
+        "```json\n"
+        '[{"start_seconds": 5, "title": "Setup"}]\n'
+        "```"
+    )
+    assert parse_chapters_json(text) == [Chapter(0.0, "Setup")]
+
+
+def test_parse_chapters_json_forces_first_chapter_to_start_at_zero():
+    text = '[{"start_seconds": 42, "title": "Late Start"}]'
+    assert parse_chapters_json(text) == [Chapter(0.0, "Late Start")]
+
+
+def test_parse_chapters_json_sorts_by_start():
+    text = (
+        '[{"start_seconds": 200, "title": "Second"}, '
+        '{"start_seconds": 10, "title": "First"}]'
+    )
+    result = parse_chapters_json(text)
+    assert [c.title for c in result] == ["First", "Second"]
+    assert result[0].start == 0.0  # first chapter forced to 0.0
+
+
+def test_parse_chapters_json_skips_invalid_items():
+    text = (
+        '[{"start_seconds": 0, "title": "Good"}, '
+        '{"title": "Missing start"}, '
+        '{"start_seconds": -5, "title": "Negative"}, '
+        '{"start_seconds": 10}]'
+    )
+    result = parse_chapters_json(text)
+    assert result == [Chapter(0.0, "Good")]
+
+
+def test_parse_chapters_json_malformed_returns_none():
+    assert parse_chapters_json("not json at all") is None
+
+
+def test_parse_chapters_json_not_a_list_returns_none():
+    assert parse_chapters_json('{"start_seconds": 0, "title": "x"}') is None
+
+
+def test_parse_chapters_json_empty_list_returns_none():
+    assert parse_chapters_json("[]") is None
+
+
+def test_build_table_of_contents_links_to_slugified_anchors():
+    chapters = [Chapter(0.0, "Intro"), Chapter(120.0, "Deep Dive: Part 2!")]
+    toc = build_table_of_contents(chapters)
+    assert "- [Chapter 1: Intro](#chapter-1-intro)" in toc
+    assert "- [Chapter 2: Deep Dive: Part 2!](#chapter-2-deep-dive-part-2)" in toc
+
+
+def test_assemble_guide_joins_overview_toc_and_sections_in_order():
+    result = assemble_guide(
+        overview="# My Video\n\nOverview text.",
+        toc="## Table of Contents\n- [Chapter 1: A](#chapter-1-a)",
+        sections=["### Chapter 1: A\n\nContent A.", "### Chapter 2: B\n\nContent B."],
+    )
+    assert result.index("Overview text.") < result.index("Table of Contents")
+    assert result.index("Table of Contents") < result.index("Content A.")
+    assert result.index("Content A.") < result.index("Content B.")
