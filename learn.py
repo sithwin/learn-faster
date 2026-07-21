@@ -402,13 +402,14 @@ def generate_chapter_section(
 ) -> str:
     """Generate one chapter's section. Never raises — degrades to a placeholder."""
     last_error = "unknown error"
+    prompt = _build_chapter_section_prompt(
+        video_title, number, chapter_title, transcript_slice
+    )
     for attempt in range(CHAPTER_RETRY_ATTEMPTS):
         try:
             response = client.models.generate_content(
                 model="gemini-flash-latest",
-                contents=_build_chapter_section_prompt(
-                    video_title, number, chapter_title, transcript_slice
-                ),
+                contents=prompt,
             )
             if response.text:
                 return response.text
@@ -417,11 +418,15 @@ def generate_chapter_section(
             last_error = str(exc)
         if attempt < CHAPTER_RETRY_ATTEMPTS - 1:
             time.sleep(CHAPTER_RETRY_BACKOFF_SECONDS * (attempt + 1))
-    return (
-        f"### Chapter {number}: {chapter_title}\n\n"
-        f"*Could not generate this section (Gemini error: {last_error}). "
-        "Re-run the tool to retry.*"
-    )
+
+    try:
+        return generate_with_ollama(prompt)
+    except OllamaUnavailable as ollama_exc:
+        return (
+            f"### Chapter {number}: {chapter_title}\n\n"
+            f"*Could not generate this section (Gemini error: {last_error}) "
+            f"and {ollama_exc} Re-run the tool to retry.*"
+        )
 
 
 def generate_training_guide(client, segments: "list[TranscriptSegment]", title: str) -> str:

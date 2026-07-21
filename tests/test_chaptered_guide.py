@@ -278,11 +278,17 @@ def test_generate_chapter_section_retries_twice_then_succeeds(monkeypatch):
 
 def test_generate_chapter_section_placeholder_after_three_failures(monkeypatch):
     monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
     client = _FakeClient([RuntimeError("x"), RuntimeError("y"), RuntimeError("network down")])
     result = generate_chapter_section(client, "Title", 2, "Deep Dive", "transcript")
     assert result == (
         "### Chapter 2: Deep Dive\n\n"
-        "*Could not generate this section (Gemini error: network down). "
+        "*Could not generate this section (Gemini error: network down) "
+        "and Ollama isn't running — start it with `ollama serve`. "
         "Re-run the tool to retry.*"
     )
 
@@ -371,3 +377,29 @@ def test_generate_overview_falls_back_to_ollama_after_retries_exhausted(monkeypa
     client = _FakeClient([RuntimeError("boom"), RuntimeError("boom again")])
     result = generate_overview(client, "My Video", "transcript")
     assert result == "# Local Overview"
+
+
+def test_generate_chapter_section_falls_back_to_ollama_after_retries_exhausted(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+
+    def _urlopen(request, timeout=None):
+        import json as _json
+
+        class _Resp:
+            def read(self_inner):
+                return _json.dumps(
+                    {"response": "### Chapter 1: Intro\n\nLocal content."}
+                ).encode("utf-8")
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([RuntimeError("a"), RuntimeError("b"), RuntimeError("c")])
+    result = generate_chapter_section(client, "Title", 1, "Intro", "transcript")
+    assert result == "### Chapter 1: Intro\n\nLocal content."
