@@ -60,6 +60,25 @@ replaced with a note saying so — re-run the tool to try again.
 
 Short videos are unaffected and still use the fast single-call path.
 
+## Local fallback with Ollama
+
+If every Gemini call in a step fails (free-tier limit reached, network
+error, bad key, or an empty response), `learn.py` automatically tries a
+locally-running [Ollama](https://ollama.com) model before giving up. This
+means a multi-hour training video can keep going on local inference instead
+of losing chapters once your daily Gemini quota runs out.
+
+To use it:
+
+1. Install Ollama from <https://ollama.com>.
+2. Pull the default model: `ollama pull llama3.1:8b` (or set `OLLAMA_MODEL`
+   in `.env`/your shell to a model you already have).
+3. Make sure Ollama is running (`ollama serve`, or the Ollama desktop app).
+
+If Ollama isn't running or the model isn't pulled when a fallback is
+needed, the error message (or, for a chapter, the placeholder text) tells
+you exactly what to run — `ollama serve` or `ollama pull <model>`.
+
 ## Troubleshooting
 
 - **"This video has no transcript available."** — the video has captions

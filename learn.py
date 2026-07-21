@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -215,6 +216,46 @@ class ChapterDetectionFailed(Exception):
     """Chapter detection failed or returned unusable data; caller should fall back."""
 
 
+OLLAMA_URL = "http://localhost:11434/api/generate"
+OLLAMA_DEFAULT_MODEL = "llama3.1:8b"
+
+
+class OllamaUnavailable(Exception):
+    """Local Ollama could not serve the fallback request."""
+
+
+def generate_with_ollama(prompt: str, model: "str | None" = None) -> str:
+    """Call local Ollama as a last-resort fallback when Gemini fails.
+
+    Tried once, with no retry. Raises OllamaUnavailable with a specific,
+    actionable message when Ollama isn't running or the model isn't pulled.
+    """
+    if model is None:
+        model = os.environ.get("OLLAMA_MODEL", OLLAMA_DEFAULT_MODEL)
+    payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode(
+        "utf-8"
+    )
+    request = urllib.request.Request(
+        OLLAMA_URL, data=payload, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise OllamaUnavailable(
+                f"Ollama model '{model}' not found — pull it with `ollama pull {model}`."
+            )
+        raise OllamaUnavailable(f"Ollama request failed: HTTP {exc.code}")
+    except urllib.error.URLError:
+        raise OllamaUnavailable("Ollama isn't running — start it with `ollama serve`.")
+    except json.JSONDecodeError:
+        raise OllamaUnavailable("Ollama returned an unexpected (non-JSON) response.")
+    if not isinstance(data, dict) or "response" not in data:
+        raise OllamaUnavailable("Ollama returned an unexpected response.")
+    return data["response"]
+
+
 CHAPTER_DETECTION_PROMPT = """\
 You are given the timestamped transcript of a long training/tutorial video \
 titled "{title}". Identify the major topic sections (chapters) in this video.
@@ -302,17 +343,24 @@ def _build_chapter_section_prompt(
 def detect_chapters(client, title: str, segments: "list[TranscriptSegment]") -> "list[Chapter]":
     """Ask Gemini to split a long transcript into major chapters.
 
-    Raises ChapterDetectionFailed on any client error or unparseable
-    response — a single attempt only, no retry, per the fallback design.
+    On any Gemini failure (including an empty response), tries local Ollama
+    once before raising ChapterDetectionFailed — a single attempt each, no
+    retry, per the fallback design.
     """
+    prompt = _build_chapter_detection_prompt(title, render_timestamped(segments))
     try:
         response = client.models.generate_content(
             model="gemini-flash-latest",
-            contents=_build_chapter_detection_prompt(title, render_timestamped(segments)),
+            contents=prompt,
         )
-        text = response.text or ""
+        text = response.text
+        if not text:
+            raise ValueError("empty response")
     except Exception as exc:
-        raise ChapterDetectionFailed(str(exc))
+        try:
+            text = generate_with_ollama(prompt)
+        except OllamaUnavailable as ollama_exc:
+            raise ChapterDetectionFailed(f"{exc} and {ollama_exc}")
 
     chapters = parse_chapters_json(text)
     if not chapters:
@@ -326,11 +374,12 @@ OVERVIEW_RETRY_ATTEMPTS = 2
 def generate_overview(client, title: str, transcript: str) -> str:
     """Generate the guide's overview section. Never raises — degrades to a placeholder."""
     last_error = "unknown error"
+    prompt = _build_overview_prompt(title, transcript)
     for attempt in range(OVERVIEW_RETRY_ATTEMPTS):
         try:
             response = client.models.generate_content(
                 model="gemini-flash-latest",
-                contents=_build_overview_prompt(title, transcript),
+                contents=prompt,
             )
             if response.text:
                 return response.text
@@ -339,7 +388,14 @@ def generate_overview(client, title: str, transcript: str) -> str:
             last_error = str(exc)
         if attempt < OVERVIEW_RETRY_ATTEMPTS - 1:
             time.sleep(2)
-    return f"# {title}\n\n*Could not generate an overview for this video ({last_error}).*"
+
+    try:
+        return generate_with_ollama(prompt)
+    except OllamaUnavailable as ollama_exc:
+        return (
+            f"# {title}\n\n*Could not generate an overview for this video "
+            f"({last_error}) and {ollama_exc}*"
+        )
 
 
 CHAPTER_RETRY_ATTEMPTS = 3
@@ -352,13 +408,14 @@ def generate_chapter_section(
 ) -> str:
     """Generate one chapter's section. Never raises — degrades to a placeholder."""
     last_error = "unknown error"
+    prompt = _build_chapter_section_prompt(
+        video_title, number, chapter_title, transcript_slice
+    )
     for attempt in range(CHAPTER_RETRY_ATTEMPTS):
         try:
             response = client.models.generate_content(
                 model="gemini-flash-latest",
-                contents=_build_chapter_section_prompt(
-                    video_title, number, chapter_title, transcript_slice
-                ),
+                contents=prompt,
             )
             if response.text:
                 return response.text
@@ -367,11 +424,15 @@ def generate_chapter_section(
             last_error = str(exc)
         if attempt < CHAPTER_RETRY_ATTEMPTS - 1:
             time.sleep(CHAPTER_RETRY_BACKOFF_SECONDS * (attempt + 1))
-    return (
-        f"### Chapter {number}: {chapter_title}\n\n"
-        f"*Could not generate this section (Gemini error: {last_error}). "
-        "Re-run the tool to retry.*"
-    )
+
+    try:
+        return generate_with_ollama(prompt)
+    except OllamaUnavailable as ollama_exc:
+        return (
+            f"### Chapter {number}: {chapter_title}\n\n"
+            f"*Could not generate this section (Gemini error: {last_error}) "
+            f"and {ollama_exc} Re-run the tool to retry.*"
+        )
 
 
 def generate_training_guide(client, segments: "list[TranscriptSegment]", title: str) -> str:
@@ -433,24 +494,32 @@ def build_prompt(title: str, transcript: str) -> str:
 
 
 def generate_guide(transcript: str, title: str, api_key: str) -> str:
-    """Turn a transcript into a markdown guide using Gemini."""
+    """Turn a transcript into a guide using Gemini, falling back to local Ollama on failure."""
     client = genai.Client(api_key=api_key)
+    prompt = build_prompt(title, transcript)
+    gemini_reason = None
     try:
         response = client.models.generate_content(
             model="gemini-flash-latest",
-            contents=build_prompt(title, transcript),
+            contents=prompt,
         )
+        if response.text:
+            return response.text
+        gemini_reason = "Gemini returned an empty response"
     except genai_errors.APIError as exc:
         if exc.code == 429:
-            raise LearnError("Free tier limit reached — try again in a minute.")
-        if exc.code in (401, 403):
-            raise LearnError("API key was rejected — check GEMINI_API_KEY.")
-        raise LearnError(f"Gemini API error: {exc.message}")
+            gemini_reason = "Free tier limit reached"
+        elif exc.code in (401, 403):
+            gemini_reason = "API key was rejected"
+        else:
+            gemini_reason = f"Gemini API error: {exc.message}"
     except Exception as exc:
-        raise LearnError(f"Gemini request failed: {exc}")
-    if not response.text:
-        raise LearnError("Gemini returned an empty response — try again.")
-    return response.text
+        gemini_reason = f"Gemini request failed: {exc}"
+
+    try:
+        return generate_with_ollama(prompt)
+    except OllamaUnavailable as ollama_exc:
+        raise LearnError(f"{gemini_reason} and {ollama_exc}")
 
 
 def load_env(path: "Path | None" = None) -> None:

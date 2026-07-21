@@ -1,3 +1,6 @@
+import urllib.error
+import urllib.request
+
 from learn import (
     CHAPTER_THRESHOLD_WORDS,
     TranscriptSegment,
@@ -213,7 +216,11 @@ def _training_segments():
     ]
 
 
-def test_detect_chapters_raises_on_client_error():
+def test_detect_chapters_raises_on_client_error(monkeypatch):
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
     client = _FakeClient([RuntimeError("boom")])
     with pytest.raises(ChapterDetectionFailed):
         detect_chapters(client, "Title", _training_segments())
@@ -244,10 +251,16 @@ def test_generate_overview_retries_once_then_succeeds(monkeypatch):
 
 def test_generate_overview_placeholder_after_two_failures(monkeypatch):
     monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
     client = _FakeClient([RuntimeError("boom"), RuntimeError("boom again")])
     result = generate_overview(client, "My Video", "transcript")
     assert "# My Video" in result
     assert "Could not generate an overview" in result
+    assert "ollama serve" in result
 
 
 def test_generate_chapter_section_succeeds_first_try():
@@ -265,11 +278,17 @@ def test_generate_chapter_section_retries_twice_then_succeeds(monkeypatch):
 
 def test_generate_chapter_section_placeholder_after_three_failures(monkeypatch):
     monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
     client = _FakeClient([RuntimeError("x"), RuntimeError("y"), RuntimeError("network down")])
     result = generate_chapter_section(client, "Title", 2, "Deep Dive", "transcript")
     assert result == (
         "### Chapter 2: Deep Dive\n\n"
-        "*Could not generate this section (Gemini error: network down). "
+        "*Could not generate this section (Gemini error: network down) "
+        "and Ollama isn't running — start it with `ollama serve`. "
         "Re-run the tool to retry.*"
     )
 
@@ -290,7 +309,121 @@ def test_generate_training_guide_assembles_full_pipeline(monkeypatch):
     assert result.index("Welcome content.") < result.index("Deep content.")
 
 
-def test_generate_training_guide_raises_when_detection_fails():
+def test_generate_training_guide_raises_when_detection_fails(monkeypatch):
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
     client = _FakeClient([RuntimeError("boom")])
     with pytest.raises(ChapterDetectionFailed):
         generate_training_guide(client, _training_segments(), "My Video")
+
+
+def test_detect_chapters_falls_back_to_ollama_on_gemini_failure(monkeypatch):
+    def _urlopen(request, timeout=None):
+        import json as _json
+
+        class _Resp:
+            def read(self_inner):
+                return _json.dumps(
+                    {"response": '[{"start_seconds": 0, "title": "Intro"}]'}
+                ).encode("utf-8")
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([RuntimeError("boom")])
+    result = detect_chapters(client, "Title", _training_segments())
+    assert result == [Chapter(0.0, "Intro")]
+
+
+def test_detect_chapters_falls_back_to_ollama_on_empty_gemini_response(monkeypatch):
+    def _urlopen(request, timeout=None):
+        import json as _json
+
+        class _Resp:
+            def read(self_inner):
+                return _json.dumps(
+                    {"response": '[{"start_seconds": 0, "title": "Intro"}]'}
+                ).encode("utf-8")
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([""])
+    result = detect_chapters(client, "Title", _training_segments())
+    assert result == [Chapter(0.0, "Intro")]
+
+
+def test_detect_chapters_raises_combined_error_when_both_fail(monkeypatch):
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([RuntimeError("boom")])
+    with pytest.raises(ChapterDetectionFailed) as excinfo:
+        detect_chapters(client, "Title", _training_segments())
+    assert "boom" in str(excinfo.value)
+    assert "ollama serve" in str(excinfo.value)
+
+
+def test_generate_overview_falls_back_to_ollama_after_retries_exhausted(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+
+    def _urlopen(request, timeout=None):
+        import json as _json
+
+        class _Resp:
+            def read(self_inner):
+                return _json.dumps({"response": "# Local Overview"}).encode("utf-8")
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([RuntimeError("boom"), RuntimeError("boom again")])
+    result = generate_overview(client, "My Video", "transcript")
+    assert result == "# Local Overview"
+
+
+def test_generate_chapter_section_falls_back_to_ollama_after_retries_exhausted(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+
+    def _urlopen(request, timeout=None):
+        import json as _json
+
+        class _Resp:
+            def read(self_inner):
+                return _json.dumps(
+                    {"response": "### Chapter 1: Intro\n\nLocal content."}
+                ).encode("utf-8")
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([RuntimeError("a"), RuntimeError("b"), RuntimeError("c")])
+    result = generate_chapter_section(client, "Title", 1, "Intro", "transcript")
+    assert result == "### Chapter 1: Intro\n\nLocal content."
