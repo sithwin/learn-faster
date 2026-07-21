@@ -73,8 +73,8 @@ class LearnError(Exception):
     """An expected failure whose message is shown to the user without a traceback."""
 
 
-def fetch_transcript(video_id: str) -> str:
-    """Return the video's transcript as plain text.
+def fetch_transcript(video_id: str) -> "list[TranscriptSegment]":
+    """Return the video's transcript as a list of timestamped segments.
 
     Prefers English (the library picks manual captions over auto-generated
     ones); falls back to the first transcript in any language, since Gemini
@@ -90,7 +90,7 @@ def fetch_transcript(video_id: str) -> str:
         raise LearnError("This video has no transcript available.")
     except CouldNotRetrieveTranscript as exc:
         raise LearnError(f"Could not retrieve the transcript: {exc}")
-    return " ".join(snippet.text for snippet in fetched)
+    return [TranscriptSegment(s.start, s.text) for s in fetched]
 
 
 class TranscriptSegment(NamedTuple):
@@ -497,9 +497,24 @@ def main() -> None:
         video_id = extract_video_id(sys.argv[1])
         title = fetch_title(video_id)
         print(f"Fetching transcript for: {title}")
-        transcript = fetch_transcript(video_id)
-        print("Generating guide with Gemini (this can take ~30 seconds)...")
-        guide = generate_guide(transcript, title, api_key)
+        segments = fetch_transcript(video_id)
+        if is_long_transcript(segments):
+            print(
+                "Long video detected — generating a chaptered guide "
+                "(this can take several minutes)..."
+            )
+            client = genai.Client(api_key=api_key)
+            try:
+                guide = generate_training_guide(client, segments, title)
+            except ChapterDetectionFailed:
+                print(
+                    "Could not detect chapters — falling back to a single-pass guide.",
+                    file=sys.stderr,
+                )
+                guide = generate_guide(flatten_transcript(segments), title, api_key)
+        else:
+            print("Generating guide with Gemini (this can take ~30 seconds)...")
+            guide = generate_guide(flatten_transcript(segments), title, api_key)
         out_dir = Path("guides")
         out_dir.mkdir(exist_ok=True)
         out_path = out_dir / f"{sanitize_filename(title)}.md"
