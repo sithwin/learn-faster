@@ -5,6 +5,7 @@ import os
 import re
 import sys
 import time
+import urllib.error
 import urllib.parse
 import urllib.request
 from pathlib import Path
@@ -213,6 +214,42 @@ def assemble_guide(overview: str, toc: str, sections: "list[str]") -> str:
 
 class ChapterDetectionFailed(Exception):
     """Chapter detection failed or returned unusable data; caller should fall back."""
+
+
+OLLAMA_URL = "http://localhost:11434/api/generate"
+OLLAMA_DEFAULT_MODEL = "llama3.1:8b"
+
+
+class OllamaUnavailable(Exception):
+    """Local Ollama could not serve the fallback request."""
+
+
+def generate_with_ollama(prompt: str, model: "str | None" = None) -> str:
+    """Call local Ollama as a last-resort fallback when Gemini fails.
+
+    Tried once, with no retry. Raises OllamaUnavailable with a specific,
+    actionable message when Ollama isn't running or the model isn't pulled.
+    """
+    if model is None:
+        model = os.environ.get("OLLAMA_MODEL", OLLAMA_DEFAULT_MODEL)
+    payload = json.dumps({"model": model, "prompt": prompt, "stream": False}).encode(
+        "utf-8"
+    )
+    request = urllib.request.Request(
+        OLLAMA_URL, data=payload, headers={"Content-Type": "application/json"}
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=300) as resp:
+            data = json.load(resp)
+    except urllib.error.HTTPError as exc:
+        if exc.code == 404:
+            raise OllamaUnavailable(
+                f"Ollama model '{model}' not found — pull it with `ollama pull {model}`."
+            )
+        raise OllamaUnavailable(f"Ollama request failed: HTTP {exc.code}")
+    except urllib.error.URLError:
+        raise OllamaUnavailable("Ollama isn't running — start it with `ollama serve`.")
+    return data["response"]
 
 
 CHAPTER_DETECTION_PROMPT = """\
