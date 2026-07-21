@@ -170,3 +170,127 @@ def test_assemble_guide_joins_overview_toc_and_sections_in_order():
     assert result.index("Overview text.") < result.index("Table of Contents")
     assert result.index("Table of Contents") < result.index("Content A.")
     assert result.index("Content A.") < result.index("Content B.")
+
+
+import pytest
+
+from learn import (
+    Chapter,
+    ChapterDetectionFailed,
+    TranscriptSegment,
+    detect_chapters,
+    generate_chapter_section,
+    generate_overview,
+    generate_training_guide,
+)
+
+
+class _FakeResponse:
+    def __init__(self, text):
+        self.text = text
+
+
+class _FakeModels:
+    def __init__(self, responses):
+        self._responses = list(responses)
+
+    def generate_content(self, model, contents):
+        item = self._responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return _FakeResponse(item)
+
+
+class _FakeClient:
+    def __init__(self, responses):
+        self.models = _FakeModels(responses)
+
+
+def _training_segments():
+    return [
+        TranscriptSegment(0.0, "Welcome. "),
+        TranscriptSegment(100.0, "Now the deep dive. "),
+    ]
+
+
+def test_detect_chapters_raises_on_client_error():
+    client = _FakeClient([RuntimeError("boom")])
+    with pytest.raises(ChapterDetectionFailed):
+        detect_chapters(client, "Title", _training_segments())
+
+
+def test_detect_chapters_raises_on_malformed_json():
+    client = _FakeClient(["not json"])
+    with pytest.raises(ChapterDetectionFailed):
+        detect_chapters(client, "Title", _training_segments())
+
+
+def test_detect_chapters_returns_parsed_chapters():
+    client = _FakeClient(['[{"start_seconds": 0, "title": "Intro"}]'])
+    result = detect_chapters(client, "Title", _training_segments())
+    assert result == [Chapter(0.0, "Intro")]
+
+
+def test_generate_overview_succeeds_first_try():
+    client = _FakeClient(["# Title\n\nOverview."])
+    assert generate_overview(client, "Title", "transcript") == "# Title\n\nOverview."
+
+
+def test_generate_overview_retries_once_then_succeeds(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+    client = _FakeClient([RuntimeError("boom"), "# Title\n\nRecovered."])
+    assert generate_overview(client, "Title", "transcript") == "# Title\n\nRecovered."
+
+
+def test_generate_overview_placeholder_after_two_failures(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+    client = _FakeClient([RuntimeError("boom"), RuntimeError("boom again")])
+    result = generate_overview(client, "My Video", "transcript")
+    assert "# My Video" in result
+    assert "Could not generate an overview" in result
+
+
+def test_generate_chapter_section_succeeds_first_try():
+    client = _FakeClient(["### Chapter 1: Intro\n\nContent."])
+    result = generate_chapter_section(client, "Title", 1, "Intro", "transcript")
+    assert result == "### Chapter 1: Intro\n\nContent."
+
+
+def test_generate_chapter_section_retries_twice_then_succeeds(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+    client = _FakeClient([RuntimeError("a"), RuntimeError("b"), "### Chapter 1: Intro\n\nOK."])
+    result = generate_chapter_section(client, "Title", 1, "Intro", "transcript")
+    assert result == "### Chapter 1: Intro\n\nOK."
+
+
+def test_generate_chapter_section_placeholder_after_three_failures(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+    client = _FakeClient([RuntimeError("x"), RuntimeError("y"), RuntimeError("network down")])
+    result = generate_chapter_section(client, "Title", 2, "Deep Dive", "transcript")
+    assert result == (
+        "### Chapter 2: Deep Dive\n\n"
+        "*Could not generate this section (Gemini error: network down). "
+        "Re-run the tool to retry.*"
+    )
+
+
+def test_generate_training_guide_assembles_full_pipeline(monkeypatch):
+    monkeypatch.setattr("learn.time.sleep", lambda _seconds: None)
+    client = _FakeClient(
+        [
+            '[{"start_seconds": 0, "title": "Intro"}, {"start_seconds": 100, "title": "Deep Dive"}]',
+            "# My Video\n\n## What you'll learn\n\nStuff.",
+            "### Chapter 1: Intro\n\nWelcome content.",
+            "### Chapter 2: Deep Dive\n\nDeep content.",
+        ]
+    )
+    result = generate_training_guide(client, _training_segments(), "My Video")
+    assert result.index("What you'll learn") < result.index("Table of Contents")
+    assert result.index("Table of Contents") < result.index("Welcome content.")
+    assert result.index("Welcome content.") < result.index("Deep content.")
+
+
+def test_generate_training_guide_raises_when_detection_fails():
+    client = _FakeClient([RuntimeError("boom")])
+    with pytest.raises(ChapterDetectionFailed):
+        generate_training_guide(client, _training_segments(), "My Video")
