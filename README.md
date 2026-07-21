@@ -45,6 +45,21 @@ python learn.py "https://www.youtube.com/watch?v=VIDEO_ID"
 
 The guide is saved to `guides/<video title>.md`.
 
+## Long videos (chaptered guides)
+
+For videos with a long transcript (roughly 20+ minutes of speech), `learn.py`
+automatically switches to a chaptered pipeline: it detects the video's major
+topic sections, then generates each chapter's content separately. The result
+is one guide file with a table of contents and numbered chapter sections,
+instead of one flat set of steps.
+
+This takes several minutes for a multi-hour video (one Gemini call per
+chapter) and uses more of your free-tier quota than a short tutorial. If a
+chapter's content couldn't be generated after retries, that section is
+replaced with a note saying so — re-run the tool to try again.
+
+Short videos are unaffected and still use the fast single-call path.
+
 ## Troubleshooting
 
 - **"This video has no transcript available."** — the video has captions

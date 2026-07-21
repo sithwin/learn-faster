@@ -4,9 +4,11 @@ import json
 import os
 import re
 import sys
+import time
 import urllib.parse
 import urllib.request
 from pathlib import Path
+from typing import NamedTuple
 from urllib.parse import parse_qs, urlparse
 
 from google import genai
@@ -71,8 +73,8 @@ class LearnError(Exception):
     """An expected failure whose message is shown to the user without a traceback."""
 
 
-def fetch_transcript(video_id: str) -> str:
-    """Return the video's transcript as plain text.
+def fetch_transcript(video_id: str) -> "list[TranscriptSegment]":
+    """Return the video's transcript as a list of timestamped segments.
 
     Prefers English (the library picks manual captions over auto-generated
     ones); falls back to the first transcript in any language, since Gemini
@@ -88,7 +90,313 @@ def fetch_transcript(video_id: str) -> str:
         raise LearnError("This video has no transcript available.")
     except CouldNotRetrieveTranscript as exc:
         raise LearnError(f"Could not retrieve the transcript: {exc}")
-    return " ".join(snippet.text for snippet in fetched)
+    return [TranscriptSegment(s.start, s.text) for s in fetched]
+
+
+class TranscriptSegment(NamedTuple):
+    start: float
+    text: str
+
+
+def flatten_transcript(segments: "list[TranscriptSegment]") -> str:
+    """Join segment text into one plain string, discarding timestamps."""
+    return " ".join(seg.text for seg in segments)
+
+
+def slice_transcript(
+    segments: "list[TranscriptSegment]", start: float, end: "float | None" = None
+) -> str:
+    """Flatten only the segments whose start time falls in [start, end).
+
+    end=None means "to the end of the transcript". A boundary that falls
+    inside a segment's spoken duration is never split — matching is by
+    segment start time only, so that segment stays with whichever side
+    its start time belongs to.
+    """
+    selected = [
+        seg for seg in segments if seg.start >= start and (end is None or seg.start < end)
+    ]
+    return flatten_transcript(selected)
+
+
+def format_timestamp(seconds: float) -> str:
+    """Format seconds as H:MM:SS (no leading zero on hours)."""
+    total = int(seconds)
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}"
+
+
+def render_timestamped(segments: "list[TranscriptSegment]") -> str:
+    """Render segments as one '[H:MM:SS] text' line each, for chapter detection."""
+    return "\n".join(f"[{format_timestamp(seg.start)}] {seg.text}" for seg in segments)
+
+
+CHAPTER_THRESHOLD_WORDS = 3000
+
+
+def is_long_transcript(segments: "list[TranscriptSegment]") -> bool:
+    """True when the transcript is long enough to warrant the chaptered pipeline."""
+    return len(flatten_transcript(segments).split()) >= CHAPTER_THRESHOLD_WORDS
+
+
+class Chapter(NamedTuple):
+    start: float
+    title: str
+
+
+def _strip_code_fence(text: str) -> str:
+    text = text.strip()
+    if text.startswith("```"):
+        lines = text.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip() == "```":
+            lines = lines[:-1]
+        text = "\n".join(lines)
+    return text.strip()
+
+
+def parse_chapters_json(text: str) -> "list[Chapter] | None":
+    """Parse Gemini's chapter-detection response into a validated Chapter list.
+
+    Returns None on any malformed, non-list, or empty-after-validation
+    response, signaling the caller to fall back to the flat single-call guide.
+    """
+    try:
+        data = json.loads(_strip_code_fence(text))
+    except (json.JSONDecodeError, ValueError):
+        return None
+    if not isinstance(data, list):
+        return None
+
+    chapters = []
+    for item in data:
+        if not isinstance(item, dict):
+            continue
+        title = item.get("title")
+        start = item.get("start_seconds")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        if not isinstance(start, (int, float)) or start < 0:
+            continue
+        chapters.append(Chapter(start=float(start), title=title.strip()))
+
+    if not chapters:
+        return None
+
+    chapters.sort(key=lambda c: c.start)
+    chapters[0] = Chapter(start=0.0, title=chapters[0].title)
+    return chapters
+
+
+def _slugify_heading(text: str) -> str:
+    slug = re.sub(r"[^\w\s-]", "", text.lower())
+    return re.sub(r"\s+", "-", slug.strip())
+
+
+def build_table_of_contents(chapters: "list[Chapter]") -> str:
+    """Build a markdown TOC linking to each chapter's heading anchor."""
+    lines = ["## Table of Contents"]
+    for i, chapter in enumerate(chapters, start=1):
+        heading = f"Chapter {i}: {chapter.title}"
+        anchor = _slugify_heading(heading)
+        lines.append(f"- [{heading}](#{anchor})")
+    return "\n".join(lines)
+
+
+def assemble_guide(overview: str, toc: str, sections: "list[str]") -> str:
+    """Join the overview, table of contents, and chapter sections into one guide."""
+    parts = [overview.rstrip(), toc.rstrip(), *(s.rstrip() for s in sections)]
+    return "\n\n---\n\n".join(parts) + "\n"
+
+
+class ChapterDetectionFailed(Exception):
+    """Chapter detection failed or returned unusable data; caller should fall back."""
+
+
+CHAPTER_DETECTION_PROMPT = """\
+You are given the timestamped transcript of a long training/tutorial video \
+titled "{title}". Identify the major topic sections (chapters) in this video.
+
+Return ONLY a JSON array (no markdown fences, no commentary) of objects, \
+each with:
+- "start_seconds": the time in seconds where this chapter begins (a number)
+- "title": a short descriptive title for the chapter (a string)
+
+Rules:
+- Identify 5 to 15 major chapters — group related content together, do not \
+  create a chapter for every small subtopic.
+- The first chapter must start at or near 0.
+- Base start times on the [H:MM:SS] markers in the transcript below.
+
+Transcript:
+{transcript}
+"""
+
+OVERVIEW_PROMPT = """\
+You are given the transcript of a long training video titled "{title}". \
+Write the opening section of a training guide document in markdown.
+
+Structure, exactly in this order:
+1. `# {title}` as the top heading.
+2. `## What you'll learn` — 2-4 sentences summarizing the whole video.
+3. `## Prerequisites` — bullet list of tools, versions, accounts, and prior \
+   knowledge assumed anywhere in the video.
+
+Rules:
+- Do NOT include timestamps or references to the video.
+- Output pure markdown only, no preamble, no chapter content (chapters are \
+  written separately).
+
+Transcript:
+{transcript}
+"""
+
+CHAPTER_SECTION_PROMPT = """\
+You are writing one chapter of a training guide for the video titled \
+"{video_title}". This chapter is "Chapter {number}: {chapter_title}".
+
+Write this chapter's content in markdown, covering only the transcript \
+excerpt below.
+
+Structure:
+1. `### Chapter {number}: {chapter_title}` as the heading.
+2. If this chapter is hands-on/technical (commands, code, configuration \
+   steps): numbered steps with exact commands or code in fenced code blocks.
+3. If this chapter is conceptual/lecture content (explanations, \
+   definitions, discussion): a short summary paragraph followed by a \
+   `**Key points:**` bullet list.
+4. Use whichever style — or a mix — best fits this chapter's actual content.
+
+Rules:
+- Do NOT include timestamps or references to the video.
+- Output pure markdown only, no preamble.
+
+Transcript excerpt:
+{transcript}
+"""
+
+
+def _build_chapter_detection_prompt(title: str, timestamped_transcript: str) -> str:
+    return CHAPTER_DETECTION_PROMPT.replace("{title}", title).replace(
+        "{transcript}", timestamped_transcript
+    )
+
+
+def _build_overview_prompt(title: str, transcript: str) -> str:
+    return OVERVIEW_PROMPT.replace("{title}", title).replace("{transcript}", transcript)
+
+
+def _build_chapter_section_prompt(
+    video_title: str, number: int, chapter_title: str, transcript: str
+) -> str:
+    return (
+        CHAPTER_SECTION_PROMPT.replace("{video_title}", video_title)
+        .replace("{number}", str(number))
+        .replace("{chapter_title}", chapter_title)
+        .replace("{transcript}", transcript)
+    )
+
+
+def detect_chapters(client, title: str, segments: "list[TranscriptSegment]") -> "list[Chapter]":
+    """Ask Gemini to split a long transcript into major chapters.
+
+    Raises ChapterDetectionFailed on any client error or unparseable
+    response — a single attempt only, no retry, per the fallback design.
+    """
+    try:
+        response = client.models.generate_content(
+            model="gemini-flash-latest",
+            contents=_build_chapter_detection_prompt(title, render_timestamped(segments)),
+        )
+        text = response.text or ""
+    except Exception as exc:
+        raise ChapterDetectionFailed(str(exc))
+
+    chapters = parse_chapters_json(text)
+    if not chapters:
+        raise ChapterDetectionFailed("could not parse a chapter list from the response")
+    return chapters
+
+
+OVERVIEW_RETRY_ATTEMPTS = 2
+
+
+def generate_overview(client, title: str, transcript: str) -> str:
+    """Generate the guide's overview section. Never raises — degrades to a placeholder."""
+    last_error = "unknown error"
+    for attempt in range(OVERVIEW_RETRY_ATTEMPTS):
+        try:
+            response = client.models.generate_content(
+                model="gemini-flash-latest",
+                contents=_build_overview_prompt(title, transcript),
+            )
+            if response.text:
+                return response.text
+            last_error = "empty response"
+        except Exception as exc:
+            last_error = str(exc)
+        if attempt < OVERVIEW_RETRY_ATTEMPTS - 1:
+            time.sleep(2)
+    return f"# {title}\n\n*Could not generate an overview for this video ({last_error}).*"
+
+
+CHAPTER_RETRY_ATTEMPTS = 3
+CHAPTER_RETRY_BACKOFF_SECONDS = 2
+CHAPTER_RATE_LIMIT_DELAY_SECONDS = 1.5
+
+
+def generate_chapter_section(
+    client, video_title: str, number: int, chapter_title: str, transcript_slice: str
+) -> str:
+    """Generate one chapter's section. Never raises — degrades to a placeholder."""
+    last_error = "unknown error"
+    for attempt in range(CHAPTER_RETRY_ATTEMPTS):
+        try:
+            response = client.models.generate_content(
+                model="gemini-flash-latest",
+                contents=_build_chapter_section_prompt(
+                    video_title, number, chapter_title, transcript_slice
+                ),
+            )
+            if response.text:
+                return response.text
+            last_error = "empty response"
+        except Exception as exc:
+            last_error = str(exc)
+        if attempt < CHAPTER_RETRY_ATTEMPTS - 1:
+            time.sleep(CHAPTER_RETRY_BACKOFF_SECONDS * (attempt + 1))
+    return (
+        f"### Chapter {number}: {chapter_title}\n\n"
+        f"*Could not generate this section (Gemini error: {last_error}). "
+        "Re-run the tool to retry.*"
+    )
+
+
+def generate_training_guide(client, segments: "list[TranscriptSegment]", title: str) -> str:
+    """Run the full chaptered pipeline and return the assembled guide markdown.
+
+    Raises ChapterDetectionFailed if chapter detection fails — the caller
+    is expected to fall back to the flat single-call guide in that case.
+    """
+    chapters = detect_chapters(client, title, segments)
+    flat = flatten_transcript(segments)
+    overview = generate_overview(client, title, flat)
+
+    starts = [c.start for c in chapters] + [None]
+    sections = []
+    for i, chapter in enumerate(chapters):
+        number = i + 1
+        chapter_text = slice_transcript(segments, chapter.start, starts[i + 1])
+        sections.append(
+            generate_chapter_section(client, title, number, chapter.title, chapter_text)
+        )
+        if i < len(chapters) - 1:
+            time.sleep(CHAPTER_RATE_LIMIT_DELAY_SECONDS)
+
+    toc = build_table_of_contents(chapters)
+    return assemble_guide(overview, toc, sections)
 
 
 GUIDE_PROMPT = """\
@@ -189,9 +497,24 @@ def main() -> None:
         video_id = extract_video_id(sys.argv[1])
         title = fetch_title(video_id)
         print(f"Fetching transcript for: {title}")
-        transcript = fetch_transcript(video_id)
-        print("Generating guide with Gemini (this can take ~30 seconds)...")
-        guide = generate_guide(transcript, title, api_key)
+        segments = fetch_transcript(video_id)
+        if is_long_transcript(segments):
+            print(
+                "Long video detected — generating a chaptered guide "
+                "(this can take several minutes)..."
+            )
+            client = genai.Client(api_key=api_key)
+            try:
+                guide = generate_training_guide(client, segments, title)
+            except ChapterDetectionFailed:
+                print(
+                    "Could not detect chapters — falling back to a single-pass guide.",
+                    file=sys.stderr,
+                )
+                guide = generate_guide(flatten_transcript(segments), title, api_key)
+        else:
+            print("Generating guide with Gemini (this can take ~30 seconds)...")
+            guide = generate_guide(flatten_transcript(segments), title, api_key)
         out_dir = Path("guides")
         out_dir.mkdir(exist_ok=True)
         out_path = out_dir / f"{sanitize_filename(title)}.md"
