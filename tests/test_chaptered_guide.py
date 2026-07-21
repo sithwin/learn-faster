@@ -1,4 +1,12 @@
-from learn import TranscriptSegment, flatten_transcript, slice_transcript
+from learn import (
+    CHAPTER_THRESHOLD_WORDS,
+    TranscriptSegment,
+    flatten_transcript,
+    format_timestamp,
+    is_long_transcript,
+    render_timestamped,
+    slice_transcript,
+)
 
 
 def _segments():
@@ -49,3 +57,37 @@ def test_slice_transcript_boundary_mid_segment_uses_segment_start_only():
 def test_slice_transcript_single_segment():
     single = [TranscriptSegment(0.0, "Just one line.")]
     assert slice_transcript(single, 0.0, None) == "Just one line."
+
+
+def test_format_timestamp_under_a_minute():
+    assert format_timestamp(0) == "0:00:00"
+
+
+def test_format_timestamp_minutes_and_seconds():
+    assert format_timestamp(65) == "0:01:05"
+
+
+def test_format_timestamp_over_an_hour():
+    assert format_timestamp(3661) == "1:01:01"
+
+
+def test_format_timestamp_multiple_hours():
+    assert format_timestamp(7325) == "2:02:05"
+
+
+def test_render_timestamped_produces_one_line_per_segment():
+    segments = [
+        TranscriptSegment(0.0, "Hello"),
+        TranscriptSegment(65.0, "World"),
+    ]
+    assert render_timestamped(segments) == "[0:00:00] Hello\n[0:01:05] World"
+
+
+def test_is_long_transcript_below_threshold():
+    short = [TranscriptSegment(0.0, "word " * 100)]
+    assert is_long_transcript(short) is False
+
+
+def test_is_long_transcript_at_or_above_threshold():
+    long_ = [TranscriptSegment(0.0, "word " * CHAPTER_THRESHOLD_WORDS)]
+    assert is_long_transcript(long_) is True

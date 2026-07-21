@@ -118,6 +118,27 @@ def slice_transcript(
     return flatten_transcript(selected)
 
 
+def format_timestamp(seconds: float) -> str:
+    """Format seconds as H:MM:SS (no leading zero on hours)."""
+    total = int(seconds)
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
+    return f"{hours}:{minutes:02d}:{secs:02d}"
+
+
+def render_timestamped(segments: "list[TranscriptSegment]") -> str:
+    """Render segments as one '[H:MM:SS] text' line each, for chapter detection."""
+    return "\n".join(f"[{format_timestamp(seg.start)}] {seg.text}" for seg in segments)
+
+
+CHAPTER_THRESHOLD_WORDS = 3000
+
+
+def is_long_transcript(segments: "list[TranscriptSegment]") -> bool:
+    """True when the transcript is long enough to warrant the chaptered pipeline."""
+    return len(flatten_transcript(segments).split()) >= CHAPTER_THRESHOLD_WORDS
+
+
 GUIDE_PROMPT = """\
 You are given the transcript of a YouTube coding/tech tutorial titled
 "{title}". Write a step-by-step guide in markdown so a developer can follow
