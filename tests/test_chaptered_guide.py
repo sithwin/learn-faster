@@ -1,3 +1,6 @@
+import urllib.error
+import urllib.request
+
 from learn import (
     CHAPTER_THRESHOLD_WORDS,
     TranscriptSegment,
@@ -213,7 +216,11 @@ def _training_segments():
     ]
 
 
-def test_detect_chapters_raises_on_client_error():
+def test_detect_chapters_raises_on_client_error(monkeypatch):
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
     client = _FakeClient([RuntimeError("boom")])
     with pytest.raises(ChapterDetectionFailed):
         detect_chapters(client, "Title", _training_segments())
@@ -290,7 +297,47 @@ def test_generate_training_guide_assembles_full_pipeline(monkeypatch):
     assert result.index("Welcome content.") < result.index("Deep content.")
 
 
-def test_generate_training_guide_raises_when_detection_fails():
+def test_generate_training_guide_raises_when_detection_fails(monkeypatch):
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
     client = _FakeClient([RuntimeError("boom")])
     with pytest.raises(ChapterDetectionFailed):
         generate_training_guide(client, _training_segments(), "My Video")
+
+
+def test_detect_chapters_falls_back_to_ollama_on_gemini_failure(monkeypatch):
+    def _urlopen(request, timeout=None):
+        import json as _json
+
+        class _Resp:
+            def read(self_inner):
+                return _json.dumps(
+                    {"response": '[{"start_seconds": 0, "title": "Intro"}]'}
+                ).encode("utf-8")
+
+            def __enter__(self_inner):
+                return self_inner
+
+            def __exit__(self_inner, *exc):
+                return False
+
+        return _Resp()
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([RuntimeError("boom")])
+    result = detect_chapters(client, "Title", _training_segments())
+    assert result == [Chapter(0.0, "Intro")]
+
+
+def test_detect_chapters_raises_combined_error_when_both_fail(monkeypatch):
+    def _urlopen(request, timeout=None):
+        raise urllib.error.URLError("Connection refused")
+
+    monkeypatch.setattr(urllib.request, "urlopen", _urlopen)
+    client = _FakeClient([RuntimeError("boom")])
+    with pytest.raises(ChapterDetectionFailed) as excinfo:
+        detect_chapters(client, "Title", _training_segments())
+    assert "boom" in str(excinfo.value)
+    assert "ollama serve" in str(excinfo.value)

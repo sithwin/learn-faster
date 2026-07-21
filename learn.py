@@ -339,17 +339,22 @@ def _build_chapter_section_prompt(
 def detect_chapters(client, title: str, segments: "list[TranscriptSegment]") -> "list[Chapter]":
     """Ask Gemini to split a long transcript into major chapters.
 
-    Raises ChapterDetectionFailed on any client error or unparseable
-    response — a single attempt only, no retry, per the fallback design.
+    On any Gemini failure, tries local Ollama once before raising
+    ChapterDetectionFailed — a single attempt each, no retry, per the
+    fallback design.
     """
+    prompt = _build_chapter_detection_prompt(title, render_timestamped(segments))
     try:
         response = client.models.generate_content(
             model="gemini-flash-latest",
-            contents=_build_chapter_detection_prompt(title, render_timestamped(segments)),
+            contents=prompt,
         )
         text = response.text or ""
     except Exception as exc:
-        raise ChapterDetectionFailed(str(exc))
+        try:
+            text = generate_with_ollama(prompt)
+        except OllamaUnavailable as ollama_exc:
+            raise ChapterDetectionFailed(f"{exc} and {ollama_exc}")
 
     chapters = parse_chapters_json(text)
     if not chapters:
